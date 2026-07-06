@@ -17,9 +17,14 @@ know) and should be filled in by the agent that did the work. baton gives you
 the folder, the templates, and the transcript; you supply the thinking.
 
 Usage:
-  python3 baton.py new "short-slug" [--source PATH] [--no-transcript]
+  python3 baton.py new "short-slug" [--output PATH | --dir PATH] [--source PATH] [--no-transcript]
   python3 baton.py detect          # print where session state was found
   python3 baton.py list            # list existing handoffs
+
+--output/--dir points baton at the handoff/ folder to write into (defaults to
+./handoff relative to wherever baton.py is invoked from). Pass it explicitly
+so the package lands in the target repo, e.g.:
+  python3 baton.py new "my-slug" --output /path/to/repo/handoff
 
 Auto-detection covers Claude Code (~/.claude/projects/<encoded-cwd>/*.jsonl),
 Codex CLI (~/.codex/sessions/**/rollout-*.jsonl), and Copilot CLI
@@ -35,7 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-HANDOFF_DIR = Path("handoff")
+DEFAULT_HANDOFF_DIR = Path("handoff")
 
 
 # --------------------------------------------------------------------------- #
@@ -217,28 +222,32 @@ own words so I can confirm you have the right picture before you start.
 # --------------------------------------------------------------------------- #
 # Commands
 # --------------------------------------------------------------------------- #
-def _next_number() -> str:
-    HANDOFF_DIR.mkdir(exist_ok=True)
+def _next_number(handoff_dir: Path) -> str:
+    handoff_dir.mkdir(parents=True, exist_ok=True)
     nums = []
-    for child in HANDOFF_DIR.iterdir():
+    for child in handoff_dir.iterdir():
         m = re.match(r"(\d{3})-", child.name)
         if m:
             nums.append(int(m.group(1)))
     return f"{(max(nums) + 1) if nums else 1:03d}"
 
 
-def _ensure_gitignored():
-    gi = Path(".gitignore")
+def _ensure_gitignored(handoff_dir: Path):
+    """Keep the handoff folder out of whichever repo it lives in."""
+    gi = handoff_dir.parent / ".gitignore"
+    entry = f"{handoff_dir.name}/"
     existing = gi.read_text() if gi.is_file() else ""
-    if "handoff/" not in existing:
+    if entry not in existing:
         with gi.open("a") as fh:
-            fh.write("\n# baton handoffs (local only)\nhandoff/\n")
+            fh.write(f"\n# baton handoffs (local only)\n{entry}\n")
 
 
-def cmd_new(slug: str, source_override: Optional[str], want_transcript: bool):
+def cmd_new(slug: str, source_override: Optional[str], want_transcript: bool,
+            output_dir: Optional[str] = None):
     slug = re.sub(r"[^a-z0-9]+", "-", slug.lower()).strip("-") or "handoff"
-    number = _next_number()
-    folder = HANDOFF_DIR / f"{number}-{slug}"
+    handoff_dir = Path(output_dir) if output_dir else DEFAULT_HANDOFF_DIR
+    number = _next_number(handoff_dir)
+    folder = handoff_dir / f"{number}-{slug}"
     folder.mkdir(parents=True)
 
     (folder / "STATE.md").write_text(STATE_TEMPLATE.format(slug=slug))
@@ -256,14 +265,14 @@ def cmd_new(slug: str, source_override: Optional[str], want_transcript: bool):
         else:
             transcript_note = "no session state found (fill STATE.md by hand)"
 
-    _ensure_gitignored()
+    _ensure_gitignored(handoff_dir)
 
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     print(f"baton: created {folder}/  ({stamp})")
     print(f"  STATE.md      - fill in: decisions, done, outstanding, gotchas")
     print(f"  CONTINUE.md   - pick a target, set repo/branch")
     print(f"  transcript.md - {transcript_note}")
-    print("  handoff/ is gitignored")
+    print(f"  {handoff_dir.name}/ is gitignored (in {handoff_dir.parent / '.gitignore'})")
 
 
 def cmd_detect():
@@ -272,11 +281,12 @@ def cmd_detect():
           "(set BATON_SOURCE=/path/to/session.jsonl)")
 
 
-def cmd_list():
-    if not HANDOFF_DIR.is_dir():
+def cmd_list(output_dir: Optional[str] = None):
+    handoff_dir = Path(output_dir) if output_dir else DEFAULT_HANDOFF_DIR
+    if not handoff_dir.is_dir():
         print("baton: no handoffs yet")
         return
-    for child in sorted(HANDOFF_DIR.iterdir()):
+    for child in sorted(handoff_dir.iterdir()):
         if child.is_dir():
             print(child.name)
 
@@ -286,19 +296,25 @@ def main(argv):
         print(__doc__)
         return 0
     cmd, rest = argv[0], argv[1:]
+
+    def _flag(name: str) -> Optional[str]:
+        return rest[rest.index(name) + 1] if name in rest else None
+
+    output_dir = _flag("--output") or _flag("--dir")
+
     if cmd == "new":
         if not rest:
-            print("usage: baton.py new \"short-slug\" [--source PATH] [--no-transcript]")
+            print("usage: baton.py new \"short-slug\" [--output PATH | --dir PATH] "
+                  "[--source PATH] [--no-transcript]")
             return 2
         slug = rest[0]
-        source = None
-        if "--source" in rest:
-            source = rest[rest.index("--source") + 1]
-        cmd_new(slug, source, want_transcript="--no-transcript" not in rest)
+        source = _flag("--source")
+        cmd_new(slug, source, want_transcript="--no-transcript" not in rest,
+                output_dir=output_dir)
     elif cmd == "detect":
         cmd_detect()
     elif cmd == "list":
-        cmd_list()
+        cmd_list(output_dir)
     else:
         print(f"baton: unknown command '{cmd}'")
         return 2
