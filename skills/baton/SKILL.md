@@ -52,20 +52,25 @@ something else, do that instead and don't run baton.
 ### 1. Scaffold the package
 
 ```bash
-python3 baton.py new "short-slug"
+python3 baton.py new "short-slug" --output /path/to/repo/handoff
 ```
 
 `baton.py` is bundled in this skill's directory, next to this `SKILL.md`. Run it
-from here, or pass its full path.
+from here, or pass its full path - either way, **always pass `--output`
+pointing at the target repo's `handoff/` folder**. Without it, baton falls
+back to `./handoff` relative to wherever it was invoked from, which is the
+skill directory, not the repo you're actually working in.
 
-This creates `handoff/NNN-short-slug/` containing `STATE.md`, `CONTINUE.md`, and
-(if it can find the session log) `transcript.md`. It also adds `handoff/` to
-`.gitignore`. If session state is not auto-detected, point it at the log:
+This creates `<output>/NNN-short-slug/` containing `STATE.md`, `CONTINUE.md`,
+and (if it can find the session log) `transcript.md`. It also adds the output
+folder to the `.gitignore` in its parent directory - i.e. the repo's own
+`.gitignore`, not the skill's. (`--dir` is accepted as an alias for
+`--output`.) If session state is not auto-detected, point it at the log:
 
 ```bash
-python3 baton.py new "short-slug" --source /path/to/session.jsonl
+python3 baton.py new "short-slug" --output /path/to/repo/handoff --source /path/to/session.jsonl
 # or skip the transcript entirely
-python3 baton.py new "short-slug" --no-transcript
+python3 baton.py new "short-slug" --output /path/to/repo/handoff --no-transcript
 ```
 
 `python3 baton.py detect` shows where it looked. Auto-detection covers Claude
