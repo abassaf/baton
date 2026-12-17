@@ -66,7 +66,7 @@ python3 baton.py new ...   # create a handoff
 Auto-detects session state for:
 
 - **Claude Code** - `~/.claude/projects/<encoded-cwd>/*.jsonl`
-- **Codex CLI** - `~/.codex/sessions/**/rollout-*.jsonl`
+- **Codex CLI** - `sessions/**/rollout-*.jsonl` in `$CODEX_HOME` and `~/.codex*`
 - **Copilot CLI** - `~/.copilot/session-state/*/events.jsonl`
 
 For any other tool (OpenCode, etc.), point it at the log with

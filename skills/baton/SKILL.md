@@ -1,6 +1,6 @@
 ---
 name: baton
-description: Hand off in-progress agent work to a fresh session, a different model, or another machine. Produces a portable handoff package - a STATE.md (objective, locked decisions, what is done, what is outstanding, landmines, environment) plus a paste-ready CONTINUE.md continuation prompt, and reconstructs the session transcript. Use when the user says things like "hand this off", "pass the baton", "I'm about to hit the context limit", "give me a handoff prompt", "continue this on another machine", "carry this over to Opus/Codex/a cheaper model", "checkpoint this so I can resume later", "save this session", "save/store the transcript", "archive this conversation", "save a summary of what we did", "wrap up this session", "snapshot where we're at", or any similar request to capture session state so work can continue elsewhere.
+description: Hand off in-progress agent work to a fresh session, another model or another machine. Writes STATE.md (objective, locked decisions, done, outstanding, landmines, environment), a paste-ready CONTINUE.md prompt and, when the session log is found, a reconstructed transcript. Use when the user asks to hand off, pass the baton, checkpoint, snapshot or wrap up the session, continue on another machine or model, or save, archive or summarise the session or its transcript, or says they are near a context or rate limit.
 ---
 
 # baton
@@ -73,11 +73,12 @@ python3 baton.py new "short-slug" --output /path/to/repo/handoff --source /path/
 python3 baton.py new "short-slug" --output /path/to/repo/handoff --no-transcript
 ```
 
-`python3 baton.py detect` shows where it looked. Auto-detection covers Claude
-Code (`~/.claude/projects/<encoded-cwd>/*.jsonl`), Codex CLI
-(`~/.codex/sessions/**/rollout-*.jsonl`), and Copilot CLI
-(`~/.copilot/session-state/*/events.jsonl`); for anything else, use `--source`
-or set the `BATON_SOURCE` env var.
+`python3 baton.py detect` shows the log it would use. Auto-detection picks the
+running session by its own id in Claude Code and Codex. Without an id it takes
+the newest Claude Code or Codex log for the target repo (Codex homes:
+`$CODEX_HOME` and `~/.codex*`), then Copilot CLI's latest. Check the
+`transcript.md` line `new` prints names this session; if not, use `--source` or
+set the `BATON_SOURCE` env var.
 
 ### 2. Fill in STATE.md
 

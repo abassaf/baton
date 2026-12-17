@@ -26,10 +26,12 @@ Usage:
 so the package lands in the target repo, e.g.:
   python3 baton.py new "my-slug" --output /path/to/repo/handoff
 
-Auto-detection covers Claude Code (~/.claude/projects/<encoded-cwd>/*.jsonl),
-Codex CLI (~/.codex/sessions/**/rollout-*.jsonl), and Copilot CLI
-(~/.copilot/session-state/*/events.jsonl). For anything else, point it at the
-log with --source or the BATON_SOURCE env var.
+Auto-detection uses the running session's own id when the agent exports one
+(Claude Code, Codex). Otherwise it takes the newest log for the target repo:
+Claude Code (~/.claude/projects/<encoded-cwd>/*.jsonl) or Codex
+(sessions/**/rollout-*.jsonl in $CODEX_HOME and ~/.codex*), then Copilot CLI's
+latest (~/.copilot/session-state/*/events.jsonl). For anything else, point it
+at the log with --source or the BATON_SOURCE env var.
 """
 
 import json
@@ -46,52 +48,74 @@ DEFAULT_HANDOFF_DIR = Path("handoff")
 # --------------------------------------------------------------------------- #
 # Session-state detection (provider-agnostic, best-effort)
 # --------------------------------------------------------------------------- #
+def _newest(files):
+    return max(files, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def _codex_session_dirs():
+    """Every Codex home's sessions folder: $CODEX_HOME, ~/.codex and any
+    sibling home such as ~/.codex-work."""
+    homes = list(Path.home().glob(".codex*"))
+    if os.environ.get("CODEX_HOME"):
+        homes.append(Path(os.environ["CODEX_HOME"]))
+    return {(h / "sessions").resolve() for h in homes if (h / "sessions").is_dir()}
+
+
+def _current_session():
+    """The log of the session running baton, found by the id its agent exports.
+    A nested agent inherits its parent's id, so the most recently written wins."""
+    found = []
+    claude_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if claude_id:
+        found += (Path.home() / ".claude" / "projects").glob(f"*/{claude_id}.jsonl")
+    codex_id = os.environ.get("CODEX_THREAD_ID")
+    if codex_id:
+        for root in _codex_session_dirs():
+            found += root.rglob(f"rollout-*{codex_id}.jsonl")
+    return _newest(found)
+
+
 def _claude_code_state(cwd: Path):
     """Claude Code stores transcripts at ~/.claude/projects/<encoded-cwd>/*.jsonl
-    where the cwd has every '/' replaced by '-'."""
-    encoded = str(cwd).replace("/", "-")
-    proj = Path.home() / ".claude" / "projects" / encoded
-    if proj.is_dir():
-        files = sorted(proj.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
-        if files:
-            return files[-1]
-    return None
+    where every character of the cwd that is not a letter or digit becomes '-'."""
+    encoded = re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    return _newest((Path.home() / ".claude" / "projects" / encoded).glob("*.jsonl"))
+
+
+def _codex_cwd(rollout: Path):
+    """The cwd a Codex rollout was started in, from its first (session_meta) line."""
+    try:
+        with rollout.open(errors="ignore") as fh:
+            return json.loads(fh.readline())["payload"]["cwd"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _codex_state(cwd: Path):
+    """Codex stores rollouts at <codex home>/sessions/<Y>/<M>/<D>/rollout-*.jsonl."""
+    files = [f for root in _codex_session_dirs() for f in root.rglob("rollout-*.jsonl")]
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return next((f for f in files if _codex_cwd(f) == str(cwd)), None)
 
 
 def _copilot_state():
     """GitHub Copilot CLI stores events at ~/.copilot/session-state/<id>/events.jsonl."""
-    root = Path.home() / ".copilot" / "session-state"
-    if root.is_dir():
-        candidates = sorted(root.glob("*/events.jsonl"), key=lambda p: p.stat().st_mtime)
-        if candidates:
-            return candidates[-1]
-    return None
+    return _newest((Path.home() / ".copilot" / "session-state").glob("*/events.jsonl"))
 
 
-def _codex_state():
-    """OpenAI Codex CLI stores rollouts at ~/.codex/sessions/<Y>/<M>/<D>/rollout-*.jsonl."""
-    root = Path.home() / ".codex" / "sessions"
-    if root.is_dir():
-        files = sorted(root.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime)
-        if files:
-            return files[-1]
-    return None
-
-
-def detect_source() -> Optional[Path]:
+def detect_source(repo: Optional[Path] = None) -> Optional[Path]:
     """Return the most likely session-state file, or None.
 
-    Order: explicit env override, then the most recently touched of Claude Code
-    (for this cwd), Codex, and Copilot.
+    Order: BATON_SOURCE, then the session running baton, then the most recently
+    touched Claude Code or Codex session for this repo, then Copilot's latest
+    (its log location does not name a repo).
     """
     env = os.environ.get("BATON_SOURCE")
     if env and Path(env).is_file():
         return Path(env)
-    cwd = Path.cwd()
-    found = [f for f in (_claude_code_state(cwd), _codex_state(), _copilot_state()) if f]
-    if not found:
-        return None
-    return max(found, key=lambda p: p.stat().st_mtime)
+    cwd = (repo or Path.cwd()).resolve()
+    matches = [f for f in (_claude_code_state(cwd), _codex_state(cwd)) if f]
+    return _current_session() or _newest(matches) or _copilot_state()
 
 
 # --------------------------------------------------------------------------- #
@@ -255,7 +279,7 @@ def cmd_new(slug: str, source_override: Optional[str], want_transcript: bool,
 
     transcript_note = "skipped"
     if want_transcript:
-        source = Path(source_override) if source_override else detect_source()
+        source = Path(source_override) if source_override else detect_source(handoff_dir.resolve().parent)
         if source and source.is_file():
             try:
                 (folder / "transcript.md").write_text(reconstruct_transcript(source))
