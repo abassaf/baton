@@ -73,12 +73,12 @@ python3 baton.py new "short-slug" --output /path/to/repo/handoff --source /path/
 python3 baton.py new "short-slug" --output /path/to/repo/handoff --no-transcript
 ```
 
-`python3 baton.py detect` shows the log it would use. Auto-detection picks the
-running session by its own id in Claude Code and Codex. Without an id it takes
-the newest Claude Code or Codex log for the target repo (Codex homes:
-`$CODEX_HOME` and `~/.codex*`), then Copilot CLI's latest. Check the
-`transcript.md` line `new` prints names this session; if not, use `--source` or
-set the `BATON_SOURCE` env var.
+`python3 baton.py detect --output /path/to/repo/handoff` prints the log it would
+use. Auto-detection picks the running session by the id Claude Code or Codex
+exports. If that log is missing, or one agent is running inside the other, it
+writes no transcript rather than guess: pass `--source` or set `BATON_SOURCE`.
+Without an id it takes the newest Claude Code or Codex log started in the target
+repo's root, then Copilot CLI's latest, so check the printed `transcript.md` line.
 
 ### 2. Fill in STATE.md
 

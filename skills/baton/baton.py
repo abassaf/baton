@@ -18,7 +18,7 @@ the folder, the templates, and the transcript; you supply the thinking.
 
 Usage:
   python3 baton.py new "short-slug" [--output PATH | --dir PATH] [--source PATH] [--no-transcript]
-  python3 baton.py detect          # print where session state was found
+  python3 baton.py detect [--output PATH]   # print the session log it would use
   python3 baton.py list            # list existing handoffs
 
 --output/--dir points baton at the handoff/ folder to write into (defaults to
@@ -26,14 +26,15 @@ Usage:
 so the package lands in the target repo, e.g.:
   python3 baton.py new "my-slug" --output /path/to/repo/handoff
 
-Auto-detection uses the running session's own id when the agent exports one
-(Claude Code, Codex). Otherwise it takes the newest log for the target repo:
-Claude Code (~/.claude/projects/<encoded-cwd>/*.jsonl) or Codex
-(sessions/**/rollout-*.jsonl in $CODEX_HOME and ~/.codex*), then Copilot CLI's
-latest (~/.copilot/session-state/*/events.jsonl). For anything else, point it
-at the log with --source or the BATON_SOURCE env var.
+Auto-detection uses the id Claude Code or Codex exports for the running session.
+If that log is missing, or both ids are set because one agent runs inside the
+other, no transcript is written. Without an id it takes the newest Claude Code
+or Codex log started in the target repo's root, then Copilot CLI's latest. For
+anything else, point it at the log with --source or the BATON_SOURCE env var.
 """
 
+import glob
+import itertools
 import json
 import os
 import re
@@ -48,74 +49,68 @@ DEFAULT_HANDOFF_DIR = Path("handoff")
 # --------------------------------------------------------------------------- #
 # Session-state detection (provider-agnostic, best-effort)
 # --------------------------------------------------------------------------- #
+def _files(root, pattern: str):
+    """Files under root matching pattern. glob skips folders it cannot read."""
+    found = glob.glob(os.path.join(glob.escape(str(root)), pattern), recursive=True)
+    return [Path(f) for f in found if os.path.isfile(f)]
+
+
 def _newest(files):
     return max(files, key=lambda p: p.stat().st_mtime, default=None)
 
 
-def _codex_session_dirs():
-    """Every Codex home's sessions folder: $CODEX_HOME, ~/.codex and any
-    sibling home such as ~/.codex-work."""
-    homes = list(Path.home().glob(".codex*"))
+def _claude_logs(project: str, session: str = "*"):
+    """Claude Code stores transcripts at ~/.claude/projects/<encoded-cwd>/<id>.jsonl"""
+    return _files(Path.home() / ".claude" / "projects", f"{project}/{session}.jsonl")
+
+
+def _codex_logs(session: str = ""):
+    """Codex stores rollouts at <codex home>/sessions/<Y>/<M>/<D>/rollout-<time>-<id>.jsonl.
+    Homes are $CODEX_HOME, ~/.codex and any sibling such as ~/.codex-work."""
+    pattern = f"sessions/**/rollout-*{session}.jsonl"
+    logs = _files(Path.home(), f".codex*/{pattern}")
     if os.environ.get("CODEX_HOME"):
-        homes.append(Path(os.environ["CODEX_HOME"]))
-    return {(h / "sessions").resolve() for h in homes if (h / "sessions").is_dir()}
+        logs += _files(os.environ["CODEX_HOME"], pattern)
+    return logs
 
 
-def _current_session():
-    """The log of the session running baton, found by the id its agent exports.
-    A nested agent inherits its parent's id, so the most recently written wins."""
-    found = []
-    claude_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if claude_id:
-        found += (Path.home() / ".claude" / "projects").glob(f"*/{claude_id}.jsonl")
-    codex_id = os.environ.get("CODEX_THREAD_ID")
-    if codex_id:
-        for root in _codex_session_dirs():
-            found += root.rglob(f"rollout-*{codex_id}.jsonl")
-    return _newest(found)
-
-
-def _claude_code_state(cwd: Path):
-    """Claude Code stores transcripts at ~/.claude/projects/<encoded-cwd>/*.jsonl
-    where every character of the cwd that is not a letter or digit becomes '-'."""
-    encoded = re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
-    return _newest((Path.home() / ".claude" / "projects" / encoded).glob("*.jsonl"))
-
-
-def _codex_cwd(rollout: Path):
-    """The cwd a Codex rollout was started in, from its first (session_meta) line."""
+def _codex_started_in(log: Path, repo: str) -> bool:
+    """Whether a rollout's first (session_meta) line records repo as its cwd."""
     try:
-        with rollout.open(errors="ignore") as fh:
-            return json.loads(fh.readline())["payload"]["cwd"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def _codex_state(cwd: Path):
-    """Codex stores rollouts at <codex home>/sessions/<Y>/<M>/<D>/rollout-*.jsonl."""
-    files = [f for root in _codex_session_dirs() for f in root.rglob("rollout-*.jsonl")]
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return next((f for f in files if _codex_cwd(f) == str(cwd)), None)
-
-
-def _copilot_state():
-    """GitHub Copilot CLI stores events at ~/.copilot/session-state/<id>/events.jsonl."""
-    return _newest((Path.home() / ".copilot" / "session-state").glob("*/events.jsonl"))
+        with log.open(errors="ignore") as fh:
+            meta = json.loads(fh.readline())
+        return meta["type"] == "session_meta" and os.path.realpath(meta["payload"]["cwd"]) == repo
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
 
 
 def detect_source(repo: Optional[Path] = None) -> Optional[Path]:
-    """Return the most likely session-state file, or None.
+    """Return the session-state file to use, or None.
 
-    Order: BATON_SOURCE, then the session running baton, then the most recently
-    touched Claude Code or Codex session for this repo, then Copilot's latest
-    (its log location does not name a repo).
+    Order: BATON_SOURCE, then the session running baton, by the id its agent
+    exports. Without an id, the newest Claude Code or Codex log started in the
+    repo's root, then Copilot's latest (its log location does not name a repo).
     """
     env = os.environ.get("BATON_SOURCE")
     if env and Path(env).is_file():
         return Path(env)
-    cwd = (repo or Path.cwd()).resolve()
-    matches = [f for f in (_claude_code_state(cwd), _codex_state(cwd)) if f]
-    return _current_session() or _newest(matches) or _copilot_state()
+
+    claude_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    codex_id = os.environ.get("CODEX_THREAD_ID")
+    if claude_id and codex_id:
+        return None  # one agent runs inside the other; the ids do not say which
+    if claude_id:
+        return _newest(_claude_logs("*", claude_id))
+    if codex_id:
+        return _newest(_codex_logs(codex_id))
+
+    root = os.path.realpath(repo or Path.cwd())
+    codex = sorted(_codex_logs(), key=lambda p: p.stat().st_mtime, reverse=True)
+    # Claude Code turns every character that is not a letter or digit into '-'.
+    logs = _claude_logs(re.sub(r"[^A-Za-z0-9]", "-", root))
+    logs += itertools.islice((f for f in codex if _codex_started_in(f, root)), 1)
+    return _newest(logs) or _newest(
+        _files(Path.home() / ".copilot" / "session-state", "*/events.jsonl"))
 
 
 # --------------------------------------------------------------------------- #
@@ -287,7 +282,7 @@ def cmd_new(slug: str, source_override: Optional[str], want_transcript: bool,
             except Exception as exc:  # noqa: BLE001
                 transcript_note = f"failed ({exc})"
         else:
-            transcript_note = "no session state found (fill STATE.md by hand)"
+            transcript_note = "this session's log was not identified (pass --source, or fill STATE.md by hand)"
 
     _ensure_gitignored(handoff_dir)
 
@@ -299,8 +294,8 @@ def cmd_new(slug: str, source_override: Optional[str], want_transcript: bool,
     print(f"  {handoff_dir.name}/ is gitignored (in {handoff_dir.parent / '.gitignore'})")
 
 
-def cmd_detect():
-    source = detect_source()
+def cmd_detect(output_dir: Optional[str] = None):
+    source = detect_source(Path(output_dir or DEFAULT_HANDOFF_DIR).resolve().parent)
     print(source if source else "baton: no session state detected "
           "(set BATON_SOURCE=/path/to/session.jsonl)")
 
@@ -336,7 +331,7 @@ def main(argv):
         cmd_new(slug, source, want_transcript="--no-transcript" not in rest,
                 output_dir=output_dir)
     elif cmd == "detect":
-        cmd_detect()
+        cmd_detect(output_dir)
     elif cmd == "list":
         cmd_list(output_dir)
     else:
