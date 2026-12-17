@@ -18,7 +18,7 @@ the folder, the templates, and the transcript; you supply the thinking.
 
 Usage:
   python3 baton.py new "short-slug" [--output PATH | --dir PATH] [--source PATH] [--no-transcript]
-  python3 baton.py detect [--output PATH]   # print the session log it would use
+  python3 baton.py detect          # print the session log it would use
   python3 baton.py list            # list existing handoffs
 
 --output/--dir points baton at the handoff/ folder to write into (defaults to
@@ -28,13 +28,12 @@ so the package lands in the target repo, e.g.:
 
 Auto-detection uses the id Claude Code or Codex exports for the running session.
 If that log is missing, or both ids are set because one agent runs inside the
-other, no transcript is written. Without an id it takes the newest Claude Code
-or Codex log started in the target repo's root, then Copilot CLI's latest. For
-anything else, point it at the log with --source or the BATON_SOURCE env var.
+other, no transcript is written. Without an id it takes Copilot CLI's latest
+log. For anything else, point it at the log with --source or the BATON_SOURCE
+env var.
 """
 
 import glob
-import itertools
 import json
 import os
 import re
@@ -59,12 +58,12 @@ def _newest(files):
     return max(files, key=lambda p: p.stat().st_mtime, default=None)
 
 
-def _claude_logs(project: str, session: str = "*"):
+def _claude_logs(session: str):
     """Claude Code stores transcripts at ~/.claude/projects/<encoded-cwd>/<id>.jsonl"""
-    return _files(Path.home() / ".claude" / "projects", f"{project}/{session}.jsonl")
+    return _files(Path.home() / ".claude" / "projects", f"*/{session}.jsonl")
 
 
-def _codex_logs(session: str = ""):
+def _codex_logs(session: str):
     """Codex stores rollouts at <codex home>/sessions/<Y>/<M>/<D>/rollout-<time>-<id>.jsonl.
     Homes are $CODEX_HOME, ~/.codex and any sibling such as ~/.codex-work."""
     pattern = f"sessions/**/rollout-*{session}.jsonl"
@@ -74,43 +73,29 @@ def _codex_logs(session: str = ""):
     return logs
 
 
-def _codex_started_in(log: Path, repo: str) -> bool:
-    """Whether a rollout's first (session_meta) line records repo as its cwd."""
-    try:
-        with log.open(errors="ignore") as fh:
-            meta = json.loads(fh.readline())
-        return meta["type"] == "session_meta" and os.path.realpath(meta["payload"]["cwd"]) == repo
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return False
+def _copilot_logs():
+    """Copilot CLI stores events at ~/.copilot/session-state/<id>/events.jsonl"""
+    return _files(Path.home() / ".copilot" / "session-state", "*/events.jsonl")
 
 
-def detect_source(repo: Optional[Path] = None) -> Optional[Path]:
-    """Return the session-state file to use, or None.
+def detect_source() -> Optional[Path]:
+    """Return the log of the session running baton, or None.
 
-    Order: BATON_SOURCE, then the session running baton, by the id its agent
-    exports. Without an id, the newest Claude Code or Codex log started in the
-    repo's root, then Copilot's latest (its log location does not name a repo).
+    BATON_SOURCE wins, then the id Claude Code or Codex exports. Copilot exports
+    none, so without an id its latest log is used.
     """
     env = os.environ.get("BATON_SOURCE")
     if env and Path(env).is_file():
         return Path(env)
-
     claude_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     codex_id = os.environ.get("CODEX_THREAD_ID")
     if claude_id and codex_id:
         return None  # one agent runs inside the other; the ids do not say which
     if claude_id:
-        return _newest(_claude_logs("*", claude_id))
+        return _newest(_claude_logs(claude_id))
     if codex_id:
         return _newest(_codex_logs(codex_id))
-
-    root = os.path.realpath(repo or Path.cwd())
-    codex = sorted(_codex_logs(), key=lambda p: p.stat().st_mtime, reverse=True)
-    # Claude Code turns every character that is not a letter or digit into '-'.
-    logs = _claude_logs(re.sub(r"[^A-Za-z0-9]", "-", root))
-    logs += itertools.islice((f for f in codex if _codex_started_in(f, root)), 1)
-    return _newest(logs) or _newest(
-        _files(Path.home() / ".copilot" / "session-state", "*/events.jsonl"))
+    return _newest(_copilot_logs())
 
 
 # --------------------------------------------------------------------------- #
@@ -274,7 +259,7 @@ def cmd_new(slug: str, source_override: Optional[str], want_transcript: bool,
 
     transcript_note = "skipped"
     if want_transcript:
-        source = Path(source_override) if source_override else detect_source(handoff_dir.resolve().parent)
+        source = Path(source_override) if source_override else detect_source()
         if source and source.is_file():
             try:
                 (folder / "transcript.md").write_text(reconstruct_transcript(source))
@@ -294,8 +279,8 @@ def cmd_new(slug: str, source_override: Optional[str], want_transcript: bool,
     print(f"  {handoff_dir.name}/ is gitignored (in {handoff_dir.parent / '.gitignore'})")
 
 
-def cmd_detect(output_dir: Optional[str] = None):
-    source = detect_source(Path(output_dir or DEFAULT_HANDOFF_DIR).resolve().parent)
+def cmd_detect():
+    source = detect_source()
     print(source if source else "baton: no session state detected "
           "(set BATON_SOURCE=/path/to/session.jsonl)")
 
@@ -331,7 +316,7 @@ def main(argv):
         cmd_new(slug, source, want_transcript="--no-transcript" not in rest,
                 output_dir=output_dir)
     elif cmd == "detect":
-        cmd_detect(output_dir)
+        cmd_detect()
     elif cmd == "list":
         cmd_list(output_dir)
     else:

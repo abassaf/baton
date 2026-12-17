@@ -56,23 +56,25 @@ only does the plumbing). You get `handoff/NNN-fix-billing-webhooks/`, gitignored
 ready to paste into the next session.
 
 ```bash
-python3 baton.py detect   # show where it looks for session state
+python3 baton.py detect   # print the session log it would use
 python3 baton.py list     # list existing handoffs
 python3 baton.py new ...   # create a handoff
 ```
 
 ### Provider support
 
-Auto-detects session state for:
+Auto-detects the running session in:
 
-- **Claude Code** - `~/.claude/projects/<encoded-cwd>/*.jsonl`
-- **Codex CLI** - `sessions/**/rollout-*.jsonl` in `$CODEX_HOME` and `~/.codex*`
-- **Copilot CLI** - `~/.copilot/session-state/*/events.jsonl`
+- **Claude Code** - by its exported session id, in `~/.claude/projects/`
+- **Codex CLI** - by its exported thread id, in `$CODEX_HOME` and `~/.codex*`
+- **Copilot CLI** - the latest `~/.copilot/session-state/*/events.jsonl`, used
+  when neither id is set
 
-For any other tool (OpenCode, etc.), point it at the log with
-`--source /path/to/session.jsonl` or set `BATON_SOURCE`. Transcript parsing is
-best-effort across formats; if a log can't be parsed or found, baton still
-scaffolds the package and you fill `STATE.md` by hand.
+If the id's log is missing, or one agent runs inside the other, baton writes no
+transcript rather than guess. In that case, or for any other tool (OpenCode,
+etc.), point it at the log with `--source /path/to/session.jsonl` or set
+`BATON_SOURCE`. Transcript parsing is best-effort across formats; without one,
+baton still scaffolds the package and you fill `STATE.md` by hand.
 
 ## Design
 
