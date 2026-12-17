@@ -50,7 +50,7 @@ DEFAULT_HANDOFF_DIR = Path("handoff")
 # --------------------------------------------------------------------------- #
 def _files(root, pattern: str):
     """Files under root matching pattern. glob skips folders it cannot read."""
-    found = glob.glob(os.path.join(glob.escape(str(root)), pattern), recursive=True)
+    found = glob.glob(os.path.join(glob.escape(str(root)), pattern))
     return [Path(f) for f in found if os.path.isfile(f)]
 
 
@@ -66,7 +66,7 @@ def _claude_logs(session: str):
 def _codex_logs(session: str):
     """Codex stores rollouts at <codex home>/sessions/<Y>/<M>/<D>/rollout-<time>-<id>.jsonl.
     Homes are $CODEX_HOME, ~/.codex and any sibling such as ~/.codex-work."""
-    pattern = f"sessions/**/rollout-*{session}.jsonl"
+    pattern = f"sessions/*/*/*/rollout-*{session}.jsonl"
     logs = _files(Path.home(), f".codex*/{pattern}")
     if os.environ.get("CODEX_HOME"):
         logs += _files(os.environ["CODEX_HOME"], pattern)
