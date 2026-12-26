@@ -124,10 +124,17 @@ def _is_noise(text: str) -> bool:
     return any(m in t for m in markers)
 
 
+def _session_lines(source: Path):
+    with source.open(errors="ignore") as stream:
+        for line in stream:
+            # Preserve splitlines() handling of Unicode separators within a record.
+            yield from line.splitlines()
+
+
 def reconstruct_transcript(source: Path) -> str:
     """Pull user/assistant text turns out of a .jsonl session file."""
     turns = []
-    for line in source.read_text(errors="ignore").splitlines():
+    for line in _session_lines(source):
         try:
             o = json.loads(line)
         except json.JSONDecodeError:
